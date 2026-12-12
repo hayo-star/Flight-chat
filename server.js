@@ -273,6 +273,74 @@ app.get("/chat", requireLogin, (req, res) => {
   res.json(rows);
 });
 
+function findCities(text) {
+  const cities = db.prepare("SELECT DISTINCT from_city AS city FROM flights").all().map(r => r.city);
+  const lower = text.toLowerCase();
+  return cities
+    .map(city => ({ city: city, pos: lower.indexOf(city.toLowerCase()) }))
+    .filter(c => c.pos !== -1)
+    .sort((a, b) => a.pos - b.pos)
+    .map(c => c.city);
+}
+
+function findDate(text) {
+  const lower = text.toLowerCase();
+  const iso = lower.match(/\d{4}-\d{2}-\d{2}/);
+  if (iso) return iso[0];
+
+  const day = new Date();
+  if (lower.includes("tomorrow")) {
+    day.setDate(day.getDate() + 1);
+  } else if (!lower.includes("today")) {
+    return null;
+  }
+  return day.toISOString().slice(0, 10);
+}
+
+function lagosTime(utcText) {
+  const d = new Date(utcText.replace(" ", "T") + ":00Z");
+  return d.toLocaleString("en-GB", {
+    timeZone: "Africa/Lagos", weekday: "short", day: "numeric",
+    month: "short", hour: "2-digit", minute: "2-digit"
+  });
+}
+
+function ruleBasedReply(text) {
+  const lower = text.toLowerCase();
+  const cities = findCities(text);
+
+  if (cities.length >= 2) {
+    const from = cities[0];
+    const to = cities[1];
+    const date = findDate(text);
+
+    const rows = date
+      ? db.prepare(`SELECT * FROM flights WHERE from_city = ? AND to_city = ?
+                    AND substr(departs_at, 1, 10) = ? AND seats_left > 0
+                    ORDER BY departs_at LIMIT 3`).all(from, to, date)
+      : db.prepare(`SELECT * FROM flights WHERE from_city = ? AND to_city = ?
+                    AND departs_at >= datetime('now') AND seats_left > 0
+                    ORDER BY departs_at LIMIT 3`).all(from, to);
+
+    if (rows.length === 0) {
+      return "I found no flights from " + from + " to " + to + (date ? " on " + date : "") + ". Try another date.";
+    }
+    const lines = rows.map(f =>
+      f.airline + ", departs " + lagosTime(f.departs_at) + ", ₦" +
+      f.price.toLocaleString("en-NG") + ", " + f.seats_left + " seats left (flight #" + f.id + ")"
+    );
+    return "Flights from " + from + " to " + to + " (Lagos time):\n" + lines.join("\n");
+  }
+
+  if (cities.length === 1) {
+    return "I see " + cities[0] + ". Where are you flying from and to? For example: Lagos to Abuja tomorrow.";
+  }
+  if (/^(hi|hello|hey)\b/.test(lower)) {
+    return "Hello! Tell me a route, for example: Lagos to Abuja tomorrow.";
+  }
+  return "I can search flights. Try: Lagos to Abuja, or Kano to Enugu 2026-12-14.";
+}
+
 app.post("/chat", requireLogin, (req, res) => {
   const text = (req.body.text || "").trim();
 
@@ -286,7 +354,7 @@ app.post("/chat", requireLogin, (req, res) => {
   const insert = db.prepare("INSERT INTO messages (user_id, role, text) VALUES (?, ?, ?)");
   insert.run(req.user.id, "user", text);
 
-  const reply = "You said: " + text + ". I can't search flights from the chat just yet.";
+  const reply = ruleBasedReply(text);
   insert.run(req.user.id, "assistant", reply);
 
   res.json({ reply: reply });
