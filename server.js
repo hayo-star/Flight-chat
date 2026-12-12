@@ -305,8 +305,40 @@ function lagosTime(utcText) {
   });
 }
 
-function ruleBasedReply(text) {
+function ruleBasedReply(text, userId) {
   const lower = text.toLowerCase();
+
+  const bookMatch = lower.match(/\bbook\s+(?:flight\s*)?#?(\d+)/);
+  if (bookMatch) {
+    const flight = db.prepare("SELECT * FROM flights WHERE id = ?").get(Number(bookMatch[1]));
+    if (!flight) return "I could not find flight #" + bookMatch[1] + ".";
+    return "You are about to book flight #" + flight.id + ": " + flight.airline + ", " +
+      flight.from_city + " to " + flight.to_city + ", departs " + lagosTime(flight.departs_at) +
+      ", ₦" + flight.price.toLocaleString("en-NG") + ". Reply \"confirm\" to book it.";
+  }
+
+  if (lower.trim() === "confirm") {
+    const last = db
+      .prepare("SELECT text FROM messages WHERE user_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1")
+      .get(userId);
+    const pending = last && last.text.match(/about to book flight #(\d+)/);
+    if (!pending) return "There is nothing to confirm. Say, for example, \"book 81\".";
+
+    const result = bookFlight(userId, Number(pending[1]));
+    if (!result.ok) return result.message;
+    return "Done! Booked flight #" + result.flight.id + ", " + result.flight.from_city + " to " +
+      result.flight.to_city + ". Say \"my bookings\" to see your trips.";
+  }
+
+  if (lower.includes("my bookings") || lower.includes("my trips")) {
+    const rows = db.prepare(`
+      SELECT bookings.id, flights.from_city, flights.to_city, flights.departs_at
+      FROM bookings JOIN flights ON flights.id = bookings.flight_id
+      WHERE bookings.user_id = ? ORDER BY flights.departs_at`).all(userId);
+    if (rows.length === 0) return "You have no bookings yet.";
+    return "Your bookings:\n" + rows.map(b =>
+      "#" + b.id + ": " + b.from_city + " to " + b.to_city + ", " + lagosTime(b.departs_at)).join("\n");
+  }
   const cities = findCities(text);
 
   if (cities.length >= 2) {
@@ -329,7 +361,7 @@ function ruleBasedReply(text) {
       f.airline + ", departs " + lagosTime(f.departs_at) + ", ₦" +
       f.price.toLocaleString("en-NG") + ", " + f.seats_left + " seats left (flight #" + f.id + ")"
     );
-    return "Flights from " + from + " to " + to + " (Lagos time):\n" + lines.join("\n");
+    return "Flights from " + from + " to " + to + " (Lagos time):\n" + lines.join("\n") + "\nSay \"book " + rows[0].id + "\" to book the first one.";
   }
 
   if (cities.length === 1) {
@@ -339,6 +371,23 @@ function ruleBasedReply(text) {
     return "Hello! Tell me a route, for example: Lagos to Abuja tomorrow.";
   }
   return "I can search flights. Try: Lagos to Abuja, or Kano to Enugu 2026-12-14.";
+}
+
+function bookFlight(userId, flightId) {
+  const flight = db.prepare("SELECT * FROM flights WHERE id = ?").get(flightId);
+  if (!flight) return { ok: false, message: "I could not find flight #" + flightId + "." };
+  if (flight.seats_left < 1) return { ok: false, message: "Flight #" + flightId + " is full." };
+
+  try {
+    db.exec("BEGIN");
+    db.prepare("INSERT INTO bookings (user_id, flight_id) VALUES (?, ?)").run(userId, flightId);
+    db.prepare("UPDATE flights SET seats_left = seats_left - 1 WHERE id = ?").run(flightId);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    return { ok: false, message: "Booking failed. Please try again." };
+  }
+  return { ok: true, flight: flight };
 }
 
 app.post("/chat", requireLogin, (req, res) => {
@@ -354,7 +403,7 @@ app.post("/chat", requireLogin, (req, res) => {
   const insert = db.prepare("INSERT INTO messages (user_id, role, text) VALUES (?, ?, ?)");
   insert.run(req.user.id, "user", text);
 
-  const reply = ruleBasedReply(text);
+    const reply = ruleBasedReply(text, req.user.id);
   insert.run(req.user.id, "assistant", reply);
 
   res.json({ reply: reply });
