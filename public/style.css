@@ -79,3 +79,31 @@ input {
 [hidden] {
   display: none !important;
 }
+
+#chatBox {
+  max-width: 480px;
+  height: 320px;
+  margin: 0 auto 12px;
+  padding: 12px;
+  overflow-y: auto;
+  border: 1px solid #ccc;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.message {
+  max-width: 80%;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+}
+
+.message.user {
+  margin-left: auto;
+  background: #2c3e50;
+  color: #fff;
+}
+
+.message.assistant {
+  background: #eee;
+}

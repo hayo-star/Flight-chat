@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SkyHelper | Chat</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="authBar">
+        <span id="authText"></span>
+        <a id="loginLink" href="/login.html" hidden>Log in</a>
+        <button id="logoutBtn" hidden>Log out</button>
+    </div>
+
+    <h1>SkyHelper</h1>
+    <div id="chatBox"></div>
+
+    <form id="chatForm">
+        <input type="text" id="chatInput" placeholder="Ask about a flight..." maxlength="500" autocomplete="off">
+        <button type="submit">Send</button>
+    </form>
+    <p id="chatError"></p>
+
+    <script src="auth.js"></script>
+    <script src="chat.js"></script>
+</body>
+</html>

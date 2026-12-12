@@ -41,6 +41,14 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (flight_id) REFERENCES flights(id)
   );
+     CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  ); 
 `);
 
 const flightCount = db.prepare("SELECT COUNT(*) AS count FROM flights").get();
@@ -255,6 +263,33 @@ app.get("/my-bookings", requireLogin, (req, res) => {
     .all(req.user.id);
 
   res.json(rows);
+});
+
+app.get("/chat", requireLogin, (req, res) => {
+  const rows = db
+    .prepare("SELECT role, text, created_at FROM messages WHERE user_id = ? ORDER BY id")
+    .all(req.user.id);
+
+  res.json(rows);
+});
+
+app.post("/chat", requireLogin, (req, res) => {
+  const text = (req.body.text || "").trim();
+
+  if (!text) {
+    return res.status(400).json({ message: "Please type a message" });
+  }
+  if (text.length > 500) {
+    return res.status(400).json({ message: "Message is too long (500 characters max)" });
+  }
+
+  const insert = db.prepare("INSERT INTO messages (user_id, role, text) VALUES (?, ?, ?)");
+  insert.run(req.user.id, "user", text);
+
+  const reply = "You said: " + text + ". I can't search flights from the chat just yet.";
+  insert.run(req.user.id, "assistant", reply);
+
+  res.json({ reply: reply });
 });
 
 app.listen(3001, function () {
