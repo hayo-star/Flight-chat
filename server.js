@@ -241,7 +241,9 @@ app.post("/bookings", requireLogin, (req, res) => {
     return res.status(404).json({ message: "Flight not found" });
   }
   const nowUtc = new Date().toISOString().slice(0, 16).replace("T", " ");
-  if (flight.departs_at <= nowUtc) return { ok: false, message: "Flight #" + flightId + " has already departed." };
+    if (flight.departs_at <= nowUtc) {
+    return res.status(400).json({ message: "That flight has already departed" });
+  }
   if (flight.seats_left < 1) {
     return res.status(409).json({ message: "No seats left on this flight" });
   }
@@ -364,6 +366,35 @@ function rebookBooking(userId, bookingId, newFlightId) {
   return { ok: true, target: target, fee: fee };
 }
 
+function getCancellable(userId, bookingId) {
+  const booking = db.prepare(`
+    SELECT bookings.id, bookings.flight_id, flights.from_city, flights.to_city, flights.departs_at
+    FROM bookings JOIN flights ON flights.id = bookings.flight_id
+    WHERE bookings.id = ? AND bookings.user_id = ? AND bookings.status = 'booked'
+      AND flights.departs_at > datetime('now')`).get(bookingId, userId);
+
+  if (!booking) {
+    return { error: "I can't find an upcoming booking #" + bookingId + " of yours to cancel." };
+  }
+  return { booking: booking };
+}
+
+function cancelBooking(userId, bookingId) {
+  const found = getCancellable(userId, bookingId);
+  if (found.error) return { ok: false, message: found.error };
+
+  try {
+    db.exec("BEGIN");
+    db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ? AND user_id = ?").run(bookingId, userId);
+    db.prepare("UPDATE flights SET seats_left = seats_left + 1 WHERE id = ?").run(found.booking.flight_id);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    return { ok: false, message: "Cancelling failed. Nothing was changed." };
+  }
+  return { ok: true, booking: found.booking };
+}
+
 function ensureFlights(daysAhead) {
   const cities = db.prepare("SELECT DISTINCT from_city AS city FROM flights ORDER BY city").all().map(r => r.city);
   if (cities.length < 2) return;
@@ -402,6 +433,16 @@ ensureFlights(14);
 
 function ruleBasedReply(text, userId) {
   const lower = text.toLowerCase();
+  
+  const cancelMatch = lower.match(/\bcancel\s+(?:booking\s*)?#?(\d+)/);
+  if (cancelMatch) {
+    const found = getCancellable(userId, Number(cancelMatch[1]));
+    if (found.error) return found.error;
+
+    const b = found.booking;
+    return "You are about to cancel booking #" + b.id + ": " + b.from_city + " to " + b.to_city +
+      ", departs " + lagosTime(b.departs_at) + ". Reply \"confirm\" to cancel it.";
+  }
 
     const rebookMatch = lower.match(/\brebook\s+#?(\d+)(?:\s+on\s+(?:flight\s*)?#?(\d+))?/);
   if (rebookMatch) {
@@ -473,6 +514,14 @@ function ruleBasedReply(text, userId) {
     const last = db
       .prepare("SELECT text FROM messages WHERE user_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1")
       .get(userId);
+    
+    const pendingCancel = last && last.text.match(/about to cancel booking #(\d+)/);
+    if (pendingCancel) {
+      const result = cancelBooking(userId, Number(pendingCancel[1]));
+      if (!result.ok) return result.message;
+      return "Done! Booking #" + pendingCancel[1] + " is cancelled and the seat has been released. " +
+        "(This is a practice project, so no money moves.)";
+    }
 
     const pendingRebook = last && last.text.match(/about to rebook booking #(\d+) onto flight #(\d+)/);
     if (pendingRebook) {
