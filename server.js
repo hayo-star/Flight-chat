@@ -49,6 +49,11 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id)
   ); 
+  CREATE TABLE IF NOT EXISTS rebooking_rules (
+    id INTEGER PRIMARY KEY,
+    fee_percent INTEGER NOT NULL,
+    max_hours_after INTEGER NOT NULL
+  );
 `);
 
 const flightCount = db.prepare("SELECT COUNT(*) AS count FROM flights").get();
@@ -88,6 +93,10 @@ if (flightCount.count === 0) {
     }
   }
   console.log("Flights added to database");
+}
+
+if (!db.prepare("SELECT id FROM rebooking_rules").get()) {
+  db.prepare("INSERT INTO rebooking_rules (id, fee_percent, max_hours_after) VALUES (1, 20, 72)").run();
 }
 
 console.log("Database ready");
@@ -231,6 +240,8 @@ app.post("/bookings", requireLogin, (req, res) => {
   if (!flight) {
     return res.status(404).json({ message: "Flight not found" });
   }
+  const nowUtc = new Date().toISOString().slice(0, 16).replace("T", " ");
+  if (flight.departs_at <= nowUtc) return { ok: false, message: "Flight #" + flightId + " has already departed." };
   if (flight.seats_left < 1) {
     return res.status(409).json({ message: "No seats left on this flight" });
   }
@@ -305,8 +316,149 @@ function lagosTime(utcText) {
   });
 }
 
+function getRebookable(userId, bookingId) {
+  const rule = db.prepare("SELECT * FROM rebooking_rules WHERE id = 1").get();
+  const booking = db.prepare(`
+    SELECT bookings.id, bookings.flight_id, flights.from_city, flights.to_city,
+           flights.departs_at, flights.price,
+           (julianday('now') - julianday(flights.departs_at)) * 24 AS hours_ago
+    FROM bookings JOIN flights ON flights.id = bookings.flight_id
+    WHERE bookings.id = ? AND bookings.user_id = ? AND bookings.status = 'booked'
+      AND flights.departs_at < datetime('now')`).get(bookingId, userId);
+
+  if (!booking) {
+    return { error: "I can't find a departed booking #" + bookingId + " of yours." };
+  }
+  if (booking.hours_ago > rule.max_hours_after) {
+    return { error: "Booking #" + bookingId + " left more than " + rule.max_hours_after + " hours ago, so it can no longer be rebooked." };
+  }
+  return { booking: booking, rule: rule };
+}
+
+function rebookBooking(userId, bookingId, newFlightId) {
+  const found = getRebookable(userId, bookingId);
+  if (found.error) return { ok: false, message: found.error };
+
+  const target = db.prepare(`
+    SELECT * FROM flights
+    WHERE id = ? AND from_city = ? AND to_city = ?
+      AND departs_at > datetime('now') AND seats_left > 0`)
+    .get(newFlightId, found.booking.from_city, found.booking.to_city);
+
+  if (!target) {
+    return { ok: false, message: "Flight #" + newFlightId + " is no longer available. Say \"rebook " + bookingId + "\" to see the options again." };
+  }
+
+  try {
+    db.exec("BEGIN");
+    db.prepare("UPDATE bookings SET status = 'missed' WHERE id = ? AND user_id = ?").run(bookingId, userId);
+    db.prepare("INSERT INTO bookings (user_id, flight_id) VALUES (?, ?)").run(userId, newFlightId);
+    db.prepare("UPDATE flights SET seats_left = seats_left - 1 WHERE id = ?").run(newFlightId);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    return { ok: false, message: "Rebooking failed. Nothing was changed." };
+  }
+
+  const fee = Math.round(found.booking.price * found.rule.fee_percent / 100);
+  return { ok: true, target: target, fee: fee };
+}
+
+function ensureFlights(daysAhead) {
+  const cities = db.prepare("SELECT DISTINCT from_city AS city FROM flights ORDER BY city").all().map(r => r.city);
+  if (cities.length < 2) return;
+
+  const airlines = ["Harmattan Air", "Savannah Wings", "Atlantic Jet"];
+  const hasDay = db.prepare("SELECT 1 FROM flights WHERE substr(departs_at, 1, 10) = ? LIMIT 1");
+  const insert = db.prepare(`
+    INSERT INTO flights (airline, from_city, to_city, departs_at, arrives_at, price, seats_left)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+
+  let added = 0;
+  for (let day = 0; day < daysAhead; day++) {
+    const date = new Date(Date.now() + day * 86400000).toISOString().slice(0, 10);
+    if (hasDay.get(date)) continue;
+
+    cities.forEach((from, a) => {
+      cities.forEach((to, b) => {
+        if (a === b) return;
+        const pick = (a + b + day) % 3;
+        const hour = [7, 13, 18][pick];
+        insert.run(
+          airlines[pick], from, to,
+          date + " " + String(hour).padStart(2, "0") + ":00",
+          date + " " + String(hour + 1).padStart(2, "0") + ":30",
+          72000 + pick * 12000,
+          10 + ((day * 3 + a + b) % 20)
+        );
+        added++;
+      });
+    });
+  }
+  if (added > 0) console.log(added + " flights added");
+}
+
+ensureFlights(14);
+
 function ruleBasedReply(text, userId) {
   const lower = text.toLowerCase();
+
+    const rebookMatch = lower.match(/\brebook\s+#?(\d+)(?:\s+on\s+(?:flight\s*)?#?(\d+))?/);
+  if (rebookMatch) {
+    const found = getRebookable(userId, Number(rebookMatch[1]));
+    if (found.error) return found.error;
+
+    const booking = found.booking;
+    const fee = Math.round(booking.price * found.rule.fee_percent / 100);
+    const feeText = "₦" + fee.toLocaleString("en-NG");
+
+    if (!rebookMatch[2]) {
+      const options = db.prepare(`
+        SELECT * FROM flights
+        WHERE from_city = ? AND to_city = ? AND departs_at > datetime('now') AND seats_left > 0
+        ORDER BY departs_at LIMIT 3`).all(booking.from_city, booking.to_city);
+
+      if (options.length === 0) return "There are no later flights from " + booking.from_city + " to " + booking.to_city + " right now.";
+
+      const lines = options.map(f =>
+        "Flight #" + f.id + ": " + f.airline + ", departs " + lagosTime(f.departs_at) + ", " + f.seats_left + " seats left");
+      return "Next flights from " + booking.from_city + " to " + booking.to_city + ":\n" + lines.join("\n") +
+        "\nRebooking fee: " + feeText + " (" + found.rule.fee_percent + "% of your original fare).\n" +
+        "Say \"rebook " + booking.id + " on " + options[0].id + "\" to choose one.";
+    }
+
+    const target = db.prepare(`
+      SELECT * FROM flights
+      WHERE id = ? AND from_city = ? AND to_city = ? AND departs_at > datetime('now') AND seats_left > 0`)
+      .get(Number(rebookMatch[2]), booking.from_city, booking.to_city);
+
+    if (!target) return "Flight #" + rebookMatch[2] + " is not available on your route.";
+
+    return "You are about to rebook booking #" + booking.id + " onto flight #" + target.id + ": " +
+      target.airline + ", " + target.from_city + " to " + target.to_city + ", departs " +
+      lagosTime(target.departs_at) + ". Fee: " + feeText + ". Reply \"confirm\" to proceed.";
+  }
+
+    if (lower.includes("missed")) {
+    const rule = db.prepare("SELECT * FROM rebooking_rules WHERE id = 1").get();
+    const rows = db.prepare(`
+      SELECT bookings.id, flights.from_city, flights.to_city, flights.departs_at,
+             (julianday('now') - julianday(flights.departs_at)) * 24 AS hours_ago
+      FROM bookings JOIN flights ON flights.id = bookings.flight_id
+      WHERE bookings.user_id = ? AND bookings.status = 'booked'
+        AND flights.departs_at < datetime('now')
+      ORDER BY flights.departs_at DESC`).all(userId);
+
+    if (rows.length === 0) return "I can't find a booking of yours that has already departed.";
+
+    const lines = rows.map(b => {
+      const ok = b.hours_ago <= rule.max_hours_after;
+      return "#" + b.id + ": " + b.from_city + " to " + b.to_city + ", " + lagosTime(b.departs_at) +
+        (ok ? " - can be rebooked" : " - too late to rebook");
+    });
+    return "These bookings have already departed:\n" + lines.join("\n") +
+      "\nRule: rebooking is allowed within " + rule.max_hours_after + " hours, for a " + rule.fee_percent + "% fee.";
+  }
 
   const bookMatch = lower.match(/\bbook\s+(?:flight\s*)?#?(\d+)/);
   if (bookMatch) {
@@ -317,10 +469,21 @@ function ruleBasedReply(text, userId) {
       ", ₦" + flight.price.toLocaleString("en-NG") + ". Reply \"confirm\" to book it.";
   }
 
-  if (lower.trim() === "confirm") {
+    if (lower.trim() === "confirm") {
     const last = db
       .prepare("SELECT text FROM messages WHERE user_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1")
       .get(userId);
+
+    const pendingRebook = last && last.text.match(/about to rebook booking #(\d+) onto flight #(\d+)/);
+    if (pendingRebook) {
+      const result = rebookBooking(userId, Number(pendingRebook[1]), Number(pendingRebook[2]));
+      if (!result.ok) return result.message;
+      return "Done! Booking #" + pendingRebook[1] + " is marked as missed, and you are now booked on flight #" +
+        result.target.id + " (" + result.target.from_city + " to " + result.target.to_city + ", " +
+        lagosTime(result.target.departs_at) + "). Rebooking fee: ₦" + result.fee.toLocaleString("en-NG") +
+        ". (This is a practice project, so no money is taken.)";
+    }
+
     const pending = last && last.text.match(/about to book flight #(\d+)/);
     if (!pending) return "There is nothing to confirm. Say, for example, \"book 81\".";
 
@@ -330,14 +493,14 @@ function ruleBasedReply(text, userId) {
       result.flight.to_city + ". Say \"my bookings\" to see your trips.";
   }
 
-  if (lower.includes("my bookings") || lower.includes("my trips")) {
+    if (lower.includes("my bookings") || lower.includes("my trips")) {
     const rows = db.prepare(`
-      SELECT bookings.id, flights.from_city, flights.to_city, flights.departs_at
+      SELECT bookings.id, bookings.status, flights.from_city, flights.to_city, flights.departs_at
       FROM bookings JOIN flights ON flights.id = bookings.flight_id
       WHERE bookings.user_id = ? ORDER BY flights.departs_at`).all(userId);
     if (rows.length === 0) return "You have no bookings yet.";
     return "Your bookings:\n" + rows.map(b =>
-      "#" + b.id + ": " + b.from_city + " to " + b.to_city + ", " + lagosTime(b.departs_at)).join("\n");
+      "#" + b.id + " [" + b.status + "]: " + b.from_city + " to " + b.to_city + ", " + lagosTime(b.departs_at)).join("\n");
   }
   const cities = findCities(text);
 
@@ -376,6 +539,8 @@ function ruleBasedReply(text, userId) {
 function bookFlight(userId, flightId) {
   const flight = db.prepare("SELECT * FROM flights WHERE id = ?").get(flightId);
   if (!flight) return { ok: false, message: "I could not find flight #" + flightId + "." };
+  const nowUtc = new Date().toISOString().slice(0, 16).replace("T", " ");
+  if (flight.departs_at <= nowUtc) return { ok: false, message: "Flight #" + flightId + " has already departed." };
   if (flight.seats_left < 1) return { ok: false, message: "Flight #" + flightId + " is full." };
 
   try {

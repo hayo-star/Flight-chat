@@ -81,14 +81,21 @@ input {
 }
 
 #chatBox {
-  max-width: 480px;
-  height: 320px;
+  max-width: 720px;
+  height: 60vh;
+  min-height: 320px;
   margin: 0 auto 12px;
   padding: 12px;
   overflow-y: auto;
   border: 1px solid #ccc;
   border-radius: 8px;
   background: #fff;
+  white-space: pre-wrap;
+}
+
+#chatForm {
+  max-width: 720px;
+  margin: 0 auto;
 }
 
 .message {
