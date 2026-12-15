@@ -1,5 +1,5 @@
 # SkyHelper: flight chat assistant (practice project)
-![The chat during a rebooking](screenshot.png)
+![The chat during a rebooking](Screenshot.png)
 
 A chat-based flight assistant built to learn full-stack development. A traveller can log in, search flights by typing a route, book with a confirmation step, and rebook after a missed flight, all from one chat window.
 
