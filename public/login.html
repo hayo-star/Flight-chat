@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SkyHelper | Log in</title>
+  <title>GateDesk | Log in</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
@@ -16,9 +16,9 @@
     <div class="auth-card">
       <a class="brand" href="/">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg>
-        <span>SkyHelper</span>
+        <span>GateDesk</span>
       </a>
-      <h1 id="authTitle">Log in to SkyHelper</h1>
+      <h1 id="authTitle">Log in to GateDesk</h1>
       <p class="muted" id="authSub">Your bookings and chat are saved to your account.</p>
 
       <div class="tabs" role="tablist" aria-label="Account">
@@ -69,7 +69,7 @@
       registerForm.hidden = isLogin;
       tabLogin.setAttribute("aria-selected", String(isLogin));
       tabRegister.setAttribute("aria-selected", String(!isLogin));
-      authTitle.textContent = isLogin ? "Log in to SkyHelper" : "Create your account";
+      authTitle.textContent = isLogin ? "Log in to GateDesk" : "Create your account";
       authMessage.textContent = "";
     }
 

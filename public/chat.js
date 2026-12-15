@@ -7,7 +7,7 @@ const sendButton = form.querySelector(".send");
 
 const SUGGESTIONS = ["Lagos to Abuja", "Kano to Enugu tomorrow", "My bookings", "I missed my flight"];
 const WELCOME =
-  "Hi, I'm SkyHelper. Type a route to search flights, or say \"my bookings\", \"cancel 7\" or \"I missed my flight\". " +
+  "Hi, I'm GateDesk. Type a route to search flights, or say \"my bookings\", \"cancel 7\" or \"I missed my flight\". " +
   "Everything here is sample data, and I always ask you to confirm before changing a booking.";
 
 // Patterns for the assistant's reply lines (see ruleBasedReply in server.js)

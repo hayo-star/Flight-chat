@@ -1,6 +1,6 @@
 // Applies the saved theme before the page paints, then wires up the toggle button.
 (function () {
-  const KEY = "skyhelperTheme";
+  const KEY = "gatedeskTheme";
 
   function saved() {
     try { return localStorage.getItem(KEY); } catch (error) { return null; }
