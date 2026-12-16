@@ -231,11 +231,12 @@ a { color: inherit; }
 }
 .row strong { font-family: var(--display); font-weight: 600; font-size: 21px; line-height: 1.15; }
 .row .sub { color: var(--muted); font-size: 15px; }
-.row .side { display: flex; align-items: center; gap: 10px; grid-row: 1 / span 2; grid-column: 2; }
+.row .side { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 10px; grid-row: 1 / span 2; grid-column: 2; }
 .status { font-size: 14px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; }
 .status.booked, .status.ok { color: var(--good); }
 .status.cancelled, .status.late { color: var(--bad); }
 .status.missed { color: var(--amber-text); }
+.status.rescheduled { color: var(--muted); }
 
 
 /* ---------- Theme toggle ---------- */
@@ -301,6 +302,8 @@ a { color: inherit; }
   .log { padding: 16px 12px; }
   .pass { grid-template-columns: 1fr 98px; }
   .route { font-size: 24px; }
+  .row { grid-template-columns: 1fr; }
+  .row .side { grid-row: auto; grid-column: 1; justify-content: flex-start; margin-top: 4px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

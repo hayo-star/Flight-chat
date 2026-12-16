@@ -7,11 +7,12 @@ const sendButton = form.querySelector(".send");
 
 const SUGGESTIONS = ["Lagos to Abuja", "Kano to Enugu tomorrow", "My bookings", "I missed my flight"];
 const WELCOME =
-  "Hi, I'm GateDesk. Type a route to search flights, or say \"my bookings\", \"cancel 7\" or \"I missed my flight\". " +
+  "Hi, I'm GateDesk. Type a route to search flights, or say \"my bookings\", \"reschedule 7\" or \"cancel 7\". " +
+  "If you miss a flight, say \"I missed my flight\". " +
   "Everything here is sample data, and I always ask you to confirm before changing a booking.";
 
 // Patterns for the assistant's reply lines (see ruleBasedReply in server.js)
-const ROUTE_HEAD = /^(?:Flights|Next flights) from (.+?) to (.+?)(?: \(Lagos time\))?:$/;
+const ROUTE_HEAD = /^(?:Flights|Next flights|Other flights) from (.+?) to (.+?)(?: \(Lagos time\))?:$/;
 const FLIGHT_LINE = /^(.+?), departs (.+?), (₦[\d,]+), (\d+) seats left \(flight #(\d+)\)$/;
 const OPTION_LINE = /^Flight #(\d+): (.+?), departs (.+?), (\d+) seats left$/;
 const BOOKING_LINE = /^#(\d+) \[(\w+)\]: (.+?) to (.+?), (.+)$/;
@@ -72,19 +73,19 @@ function passCard(index, airline, from, to, when, price, seats, flightId, button
   return pass;
 }
 
-function bookingRow(id, status, from, to, when, button) {
+function bookingRow(id, status, from, to, when, buttons) {
   const row = el("div", "row");
   row.append(el("strong", null, from + " to " + to), el("span", "sub", "Booking #" + id + " · " + when));
   const side = el("div", "side");
   side.appendChild(el("span", "status " + status, status));
-  if (button) side.appendChild(button);
+  for (const button of buttons || []) side.appendChild(button);
   row.appendChild(side);
   return row;
 }
 
 function renderAssistant(text) {
   const bubble = el("div", "bubble");
-  const rebookHint = text.match(/Say "rebook (\d+) on \d+"/);
+  const changeHint = text.match(/Say "(rebook|reschedule) (\d+) on \d+"/);
   let route = { from: "", to: "" };
   let group = null;
   let groupType = null;
@@ -109,19 +110,21 @@ function renderAssistant(text) {
         passCard(cardIndex++, m[1], route.from, route.to, m[2], m[3], m[4], m[5],
           actionButton("Book", "book " + m[5], "dark"))
       );
-    } else if ((m = line.match(OPTION_LINE)) && rebookHint) {
+    } else if ((m = line.match(OPTION_LINE)) && changeHint) {
       target("passes", "passes").appendChild(
         passCard(cardIndex++, m[2], route.from, route.to, m[3], "", m[4], m[1],
-          actionButton("Choose", "rebook " + rebookHint[1] + " on " + m[1], "dark"))
+          actionButton("Choose", changeHint[1] + " " + changeHint[2] + " on " + m[1], "dark"))
       );
     } else if ((m = line.match(BOOKING_LINE))) {
-      const button = m[2] === "booked" ? actionButton("Cancel", "cancel " + m[1]) : null;
-      target("rows", "rows").appendChild(bookingRow(m[1], m[2], m[3], m[4], m[5], button));
+      const buttons = m[2] === "booked"
+        ? [actionButton("Reschedule", "reschedule " + m[1]), actionButton("Cancel", "cancel " + m[1])]
+        : [];
+      target("rows", "rows").appendChild(bookingRow(m[1], m[2], m[3], m[4], m[5], buttons));
     } else if ((m = line.match(MISSED_LINE))) {
       const ok = m[5] === "can be rebooked";
-      const button = ok ? actionButton("Rebook", "rebook " + m[1], "primary") : null;
+      const buttons = ok ? [actionButton("Rebook", "rebook " + m[1], "primary")] : [];
       target("rows", "rows").appendChild(
-        bookingRow(m[1], ok ? "ok" : "late", m[2], m[3], m[4], button)
+        bookingRow(m[1], ok ? "ok" : "late", m[2], m[3], m[4], buttons)
       );
       // show the readable status text instead of "ok"/"late"
       const pill = group.lastChild.querySelector(".status");

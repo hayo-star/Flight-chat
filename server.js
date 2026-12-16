@@ -54,6 +54,11 @@ db.exec(`
     fee_percent INTEGER NOT NULL,
     max_hours_after INTEGER NOT NULL
   );
+    CREATE TABLE IF NOT EXISTS reschedule_rules (
+    id INTEGER PRIMARY KEY,
+    free_hours_before INTEGER NOT NULL,
+    fee_percent INTEGER NOT NULL
+  );
 `);
 
 const flightCount = db.prepare("SELECT COUNT(*) AS count FROM flights").get();
@@ -97,6 +102,10 @@ if (flightCount.count === 0) {
 
 if (!db.prepare("SELECT id FROM rebooking_rules").get()) {
   db.prepare("INSERT INTO rebooking_rules (id, fee_percent, max_hours_after) VALUES (1, 20, 72)").run();
+}
+
+if (!db.prepare("SELECT id FROM reschedule_rules").get()) {
+  db.prepare("INSERT INTO reschedule_rules (id, free_hours_before, fee_percent) VALUES (1, 24, 10)").run();
 }
 
 console.log("Database ready");
@@ -296,18 +305,42 @@ function findCities(text) {
     .map(c => c.city);
 }
 
-function findDate(text) {
-  const lower = text.toLowerCase();
-  const iso = lower.match(/\d{4}-\d{2}-\d{2}/);
-  if (iso) return iso[0];
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-  const day = new Date();
-  if (lower.includes("tomorrow")) {
-    day.setDate(day.getDate() + 1);
-  } else if (!lower.includes("today")) {
+function makeDate(year, month, day) {
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) {
     return null;
   }
-  return day.toISOString().slice(0, 10);
+  return d.toISOString().slice(0, 10);
+}
+
+function findDate(text) {
+  const lower = text.toLowerCase();
+  const lagosNow = new Date(Date.now() + 60 * 60 * 1000);
+  const today = lagosNow.toISOString().slice(0, 10);
+
+  const iso = lower.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  if (iso) return makeDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+
+  const dmy = lower.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})\b/);
+  if (dmy) return makeDate(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
+
+  const named = lower.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+(\d{4}))?\b/);
+  if (named) {
+    const month = MONTHS.indexOf(named[2]) + 1;
+    const day = Number(named[1]);
+    const year = named[3] ? Number(named[3]) : lagosNow.getUTCFullYear();
+    let result = makeDate(year, month, day);
+    if (result && !named[3] && result < today) result = makeDate(year + 1, month, day);
+    return result;
+  }
+
+  if (lower.includes("tomorrow")) {
+    return new Date(lagosNow.getTime() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  }
+  if (lower.includes("today")) return today;
+  return null;
 }
 
 function lagosTime(utcText) {
@@ -395,7 +428,60 @@ function cancelBooking(userId, bookingId) {
   return { ok: true, booking: found.booking };
 }
 
-function ensureFlights(daysAhead) {
+function feeText(fee) {
+  return fee === 0 ? "free" : "₦" + fee.toLocaleString("en-NG");
+}
+
+function getReschedulable(userId, bookingId) {
+  const rule = db.prepare("SELECT * FROM reschedule_rules WHERE id = 1").get();
+  const booking = db.prepare(`
+    SELECT bookings.id, bookings.flight_id, flights.from_city, flights.to_city,
+           flights.departs_at, flights.price,
+           (julianday(flights.departs_at) - julianday('now')) * 24 AS hours_left
+    FROM bookings JOIN flights ON flights.id = bookings.flight_id
+    WHERE bookings.id = ? AND bookings.user_id = ? AND bookings.status = 'booked'
+      AND flights.departs_at > datetime('now')`).get(bookingId, userId);
+
+  if (!booking) {
+    return { error: "I can't find an upcoming booking #" + bookingId + " of yours to reschedule." };
+  }
+
+  const fee = booking.hours_left < rule.free_hours_before
+    ? Math.round(booking.price * rule.fee_percent / 100)
+    : 0;
+  return { booking: booking, rule: rule, fee: fee };
+}
+
+function rescheduleBooking(userId, bookingId, newFlightId) {
+  const found = getReschedulable(userId, bookingId);
+  if (found.error) return { ok: false, message: found.error };
+
+  const target = db.prepare(`
+    SELECT * FROM flights
+    WHERE id = ? AND from_city = ? AND to_city = ? AND id != ?
+      AND departs_at > datetime('now') AND seats_left > 0`)
+    .get(newFlightId, found.booking.from_city, found.booking.to_city, found.booking.flight_id);
+
+  if (!target) {
+    return { ok: false, message: "Flight #" + newFlightId + " is no longer available. Say \"reschedule " + bookingId + "\" to see the options again." };
+  }
+
+  try {
+    db.exec("BEGIN");
+    db.prepare("UPDATE bookings SET status = 'rescheduled' WHERE id = ? AND user_id = ?").run(bookingId, userId);
+    db.prepare("INSERT INTO bookings (user_id, flight_id) VALUES (?, ?)").run(userId, newFlightId);
+    db.prepare("UPDATE flights SET seats_left = seats_left + 1 WHERE id = ?").run(found.booking.flight_id);
+    db.prepare("UPDATE flights SET seats_left = seats_left - 1 WHERE id = ?").run(newFlightId);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    return { ok: false, message: "Rescheduling failed. Nothing was changed." };
+  }
+
+  return { ok: true, target: target, fee: found.fee };
+}
+
+  function ensureFlights(daysAhead) {
   const cities = db.prepare("SELECT DISTINCT from_city AS city FROM flights ORDER BY city").all().map(r => r.city);
   if (cities.length < 2) return;
 
@@ -431,11 +517,50 @@ function ensureFlights(daysAhead) {
 
 ensureFlights(14);
 
-function ruleBasedReply(text, userId) {
+  function ruleBasedReply(text, userId) {
   const lower = text.toLowerCase();
+
+    const rescheduleMatch = lower.match(/\b(?:reschedule|change)\s+(?:booking\s*)?#?(\d+)(?:\s+on\s+(?:flight\s*)?#?(\d+))?/);
+    if (rescheduleMatch) {
+    const found = getReschedulable(userId, Number(rescheduleMatch[1]));
+    if (found.error) return found.error;
+
+    const booking = found.booking;
+    const feeLine = "Change fee: " + feeText(found.fee) +
+      (found.fee === 0 ? " (more than " + found.rule.free_hours_before + " hours before departure)."
+                       : " (" + found.rule.fee_percent + "% of the fare, because the flight leaves within " + found.rule.free_hours_before + " hours).");
+
+    if (!rescheduleMatch[2]) {
+      const options = db.prepare(`
+        SELECT * FROM flights
+        WHERE from_city = ? AND to_city = ? AND id != ?
+          AND departs_at > datetime('now') AND seats_left > 0
+        ORDER BY departs_at LIMIT 4`).all(booking.from_city, booking.to_city, booking.flight_id);
+
+      if (options.length === 0) return "There are no other flights from " + booking.from_city + " to " + booking.to_city + " right now.";
+
+      const lines = options.map(f =>
+        "Flight #" + f.id + ": " + f.airline + ", departs " + lagosTime(f.departs_at) + ", " + f.seats_left + " seats left");
+      return "Other flights from " + booking.from_city + " to " + booking.to_city + ":\n" + lines.join("\n") +
+        "\n" + feeLine + "\n" +
+        "Say \"reschedule " + booking.id + " on " + options[0].id + "\" to choose one.";
+    }
+
+    const target = db.prepare(`
+      SELECT * FROM flights
+      WHERE id = ? AND from_city = ? AND to_city = ? AND id != ?
+        AND departs_at > datetime('now') AND seats_left > 0`)
+      .get(Number(rescheduleMatch[2]), booking.from_city, booking.to_city, booking.flight_id);
+
+    if (!target) return "Flight #" + rescheduleMatch[2] + " is not available on your route.";
+
+    return "You are about to reschedule booking #" + booking.id + " onto flight #" + target.id + ": " +
+      target.airline + ", " + target.from_city + " to " + target.to_city + ", departs " +
+      lagosTime(target.departs_at) + ". Fee: " + feeText(found.fee) + ". Reply \"confirm\" to proceed.";
+  }
   
-  const cancelMatch = lower.match(/\bcancel\s+(?:booking\s*)?#?(\d+)/);
-  if (cancelMatch) {
+    const cancelMatch = lower.match(/\bcancel\s+(?:booking\s*)?#?(\d+)/);
+    if (cancelMatch) {
     const found = getCancellable(userId, Number(cancelMatch[1]));
     if (found.error) return found.error;
 
@@ -445,7 +570,7 @@ function ruleBasedReply(text, userId) {
   }
 
     const rebookMatch = lower.match(/\brebook\s+#?(\d+)(?:\s+on\s+(?:flight\s*)?#?(\d+))?/);
-  if (rebookMatch) {
+    if (rebookMatch) {
     const found = getRebookable(userId, Number(rebookMatch[1]));
     if (found.error) return found.error;
 
@@ -501,8 +626,8 @@ function ruleBasedReply(text, userId) {
       "\nRule: rebooking is allowed within " + rule.max_hours_after + " hours, for a " + rule.fee_percent + "% fee.";
   }
 
-  const bookMatch = lower.match(/\bbook\s+(?:flight\s*)?#?(\d+)/);
-  if (bookMatch) {
+    const bookMatch = lower.match(/\bbook\s+(?:flight\s*)?#?(\d+)/);
+    if (bookMatch) {
     const flight = db.prepare("SELECT * FROM flights WHERE id = ?").get(Number(bookMatch[1]));
     if (!flight) return "I could not find flight #" + bookMatch[1] + ".";
     return "You are about to book flight #" + flight.id + ": " + flight.airline + ", " +
@@ -521,6 +646,16 @@ function ruleBasedReply(text, userId) {
       if (!result.ok) return result.message;
       return "Done! Booking #" + pendingCancel[1] + " is cancelled and the seat has been released. " +
         "(This is a practice project, so no money moves.)";
+    }
+       
+    const pendingReschedule = last && last.text.match(/about to reschedule booking #(\d+) onto flight #(\d+)/);
+    if (pendingReschedule) {
+      const result = rescheduleBooking(userId, Number(pendingReschedule[1]), Number(pendingReschedule[2]));
+      if (!result.ok) return result.message;
+      return "Done! Booking #" + pendingReschedule[1] + " is rescheduled, and you are now booked on flight #" +
+        result.target.id + " (" + result.target.from_city + " to " + result.target.to_city + ", " +
+        lagosTime(result.target.departs_at) + "). Change fee: " + feeText(result.fee) +
+        ". (This is a practice project, so no money is taken.)";
     }
 
     const pendingRebook = last && last.text.match(/about to rebook booking #(\d+) onto flight #(\d+)/);
@@ -553,10 +688,14 @@ function ruleBasedReply(text, userId) {
   }
   const cities = findCities(text);
 
-  if (cities.length >= 2) {
+    if (cities.length >= 2) {
     const from = cities[0];
     const to = cities[1];
     const date = findDate(text);
+
+        if (!date && /\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}/.test(lower)) {
+      return "I didn't understand that date. Try 17/12/2026, 17 Dec or tomorrow.";
+    }
 
     const rows = date
       ? db.prepare(`SELECT * FROM flights WHERE from_city = ? AND to_city = ?
